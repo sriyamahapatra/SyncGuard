@@ -16,10 +16,13 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+
 import java.util.UUID;
 import java.util.Optional;
 import java.util.Map;
-import java.util.Arrays;
+import java.util.Set;
+import java.util.List;
+import java.util.Locale;
 
 @RestController
 @RequestMapping("/api/import-jobs")
@@ -27,6 +30,9 @@ public class ImportJobController {
 
     private final ImportJobService importJobService;
     private final CustomerService customerService;
+
+    private static final Set<String> VALID_STATUSES =
+            Set.of("PENDING", "PROCESSING", "COMPLETED", "FAILED");
 
     public ImportJobController(
             ImportJobService importJobService,
@@ -47,7 +53,7 @@ public class ImportJobController {
     }
 
     @GetMapping
-    public java.util.List<ImportJob> getAllJobs() {
+    public List<ImportJob> getAllJobs() {
         return importJobService.getAllJobs();
     }
 
@@ -69,12 +75,7 @@ public class ImportJobController {
 
         String status = request.get("status");
 
-        if (status == null ||
-                !Arrays.asList(
-                        "PENDING", "PROCESSING",
-                        "COMPLETED", "FAILED"
-                ).contains(status)) {
-
+        if (status == null || !VALID_STATUSES.contains(status)) {
             return ResponseEntity.badRequest().build();
         }
 
@@ -83,52 +84,76 @@ public class ImportJobController {
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
-    
-@PostMapping("/upload")
-public ResponseEntity<?> uploadCsv(@RequestParam("file") MultipartFile file) throws IOException {
+    @PostMapping("/upload")
+    public ResponseEntity<?> uploadCsv(
+            @RequestParam("file") MultipartFile file) {
 
-    if (file.isEmpty()) {
-        return ResponseEntity.badRequest().body("Please upload a CSV file");
+        if (file == null || file.isEmpty()) {
+            return ResponseEntity.badRequest()
+                    .body("Please upload a CSV file");
+        }
+
+        String originalFilename = file.getOriginalFilename();
+
+        if (originalFilename == null
+                || !originalFilename.toLowerCase(Locale.ROOT)
+                .endsWith(".csv")) {
+
+            return ResponseEntity.badRequest()
+                    .body("Only CSV files are allowed");
+        }
+
+        String fileName = UUID.randomUUID() + ".csv";
+
+        Path uploadDir = Paths.get("uploads");
+        Path filePath = uploadDir.resolve(fileName);
+
+        ImportJob job = importJobService.createJob(fileName);
+
+        try {
+
+            Files.createDirectories(uploadDir);
+
+            try (var inputStream = file.getInputStream()) {
+                Files.copy(inputStream, filePath);
+            }
+
+            importJobService.updateJobStatus(
+                    job.getId(),
+                    "PROCESSING"
+            );
+
+            CsvImportResult result =
+                    customerService.processCsvWithReport(filePath);
+
+            importJobService.updateImportedCount(
+                    job.getId(),
+                    result.getImportedCount()
+            );
+
+            importJobService.updateJobStatus(
+                    job.getId(),
+                    "COMPLETED"
+            );
+
+            return ResponseEntity.ok(result);
+
+        } catch (Exception e) {
+
+            importJobService.updateJobStatus(
+                    job.getId(),
+                    "FAILED"
+            );
+
+            return ResponseEntity.internalServerError()
+                    .body("Import failed: " + e.getMessage());
+
+        } finally {
+
+            try {
+                Files.deleteIfExists(filePath);
+            } catch (IOException e) {
+            }
+        }
     }
-
-    if (!file.getOriginalFilename().toLowerCase().endsWith(".csv")) {
-        return ResponseEntity.badRequest().body("Only CSV files are allowed");
-    }
-
-    String fileName = UUID.randomUUID() + ".csv";
-    Path uploadDir = Paths.get("uploads");
-
-    Files.createDirectories(uploadDir);
-
-    Path filePath = uploadDir.resolve(fileName);
-
-    ImportJob job = importJobService.createJob(fileName);
-
-    try {
-        Files.copy(file.getInputStream(), filePath);
-
-        importJobService.updateJobStatus(job.getId(), "PROCESSING");
-
-        CsvImportResult result = customerService.processCsvWithReport(filePath);
-
-        importJobService.updateImportedCount(
-            job.getId(),
-            result.getImportedCount()
-        );
-
-        importJobService.updateJobStatus(job.getId(), "COMPLETED");
-
-        return ResponseEntity.ok(result);
-
-    } catch (Exception e) {
-
-        importJobService.updateJobStatus(job.getId(), "FAILED");
-
-        return ResponseEntity.internalServerError()
-                .body("Import failed: " + e.getMessage());
-
-    } finally {
-        Files.deleteIfExists(filePath);
-    }
-}
 }

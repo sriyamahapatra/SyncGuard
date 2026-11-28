@@ -55,3 +55,12 @@ uploads/
 
 # Logs
 *.log
+
+
+# API and benchmark outputs
+benchmark-response.json
+upload-response.json
+
+# Database backups
+*.dump
+*.sql
